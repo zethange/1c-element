@@ -5,10 +5,10 @@
     обз пер Соединение: СоединениеSql
 
     @Глобально
-    метод СписокПоСтатье(СтатьяИд: Число, СмотрящийИд: Число): Массив<Комментарий.Комментарий>
+    метод СписокПоСтатье(СтатьяИд: Число, ТекущийПользовательИд: Число): Массив<Комментарий.Комментарий>
         знч Запрос = Соединение.СоздатьЗапросСВыборкой(
-            "SELECT c.id, c.article_id, c.body, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, c.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &Смотрящий AND fl.followee_id = c.author_id) AS author_following FROM comments c JOIN users u ON u.id = c.author_id WHERE c.article_id = &Статья ORDER BY c.created_at ASC, c.id ASC")
-        Запрос.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+            "SELECT c.id, c.article_id, c.body, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, c.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ТекущийПользователь AND fl.followee_id = c.author_id) AS author_following FROM comments c JOIN users u ON u.id = c.author_id WHERE c.article_id = &Статья ORDER BY c.created_at ASC, c.id ASC")
+        Запрос.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         Запрос.УстановитьЗначениеПараметра("Статья", СтатьяИд)
         исп Рез = Запрос.Выполнить()
         пер Результат: Массив<Комментарий.Комментарий> = []
@@ -19,10 +19,10 @@
     ;
 
     @Глобально
-    метод НайтиПоИд(Ид: Число, СмотрящийИд: Число): Комментарий.Комментарий?
+    метод НайтиПоИд(Ид: Число, ТекущийПользовательИд: Число): Комментарий.Комментарий?
         знч Запрос = Соединение.СоздатьЗапросСВыборкой(
-            "SELECT c.id, c.article_id, c.body, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, c.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &Смотрящий AND fl.followee_id = c.author_id) AS author_following FROM comments c JOIN users u ON u.id = c.author_id WHERE c.id = &Ид")
-        Запрос.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+            "SELECT c.id, c.article_id, c.body, to_char(c.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(c.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, c.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ТекущийПользователь AND fl.followee_id = c.author_id) AS author_following FROM comments c JOIN users u ON u.id = c.author_id WHERE c.id = &Ид")
+        Запрос.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         Запрос.УстановитьЗначениеПараметра("Ид", Ид)
         исп Рез = Запрос.Выполнить()
         если не Рез.Следующий()

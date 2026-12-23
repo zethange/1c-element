@@ -28,10 +28,10 @@
     ;
 
     @Глобально
-    метод НайтиПрофиль(Имя: Строка, СмотрящийИд: Число): Профиль.Профиль?
+    метод НайтиПрофиль(Имя: Строка, ТекущийПользовательИд: Число): Профиль.Профиль?
         знч Запрос = Соединение.СоздатьЗапросСВыборкой(
-            "SELECT u.id, u.username, COALESCE(u.bio, '') AS bio, COALESCE(u.image, '') AS image, EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = &Смотрящий AND f.followee_id = u.id) AS following FROM users u WHERE u.username = &Имя")
-        Запрос.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+            "SELECT u.id, u.username, COALESCE(u.bio, '') AS bio, COALESCE(u.image, '') AS image, EXISTS (SELECT 1 FROM follows f WHERE f.follower_id = &ТекущийПользователь AND f.followee_id = u.id) AS following FROM users u WHERE u.username = &Имя")
+        Запрос.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         Запрос.УстановитьЗначениеПараметра("Имя", Имя)
         исп Рез = Запрос.Выполнить()
         если не Рез.Следующий()

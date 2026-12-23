@@ -6,20 +6,20 @@
     обз пер Соединение: СоединениеSql
 
     @Глобально
-    метод Список(СмотрящийИд: Число, Тег: Строка?, Автор: Строка?, Избранное: Строка?, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
-        возврат Выбрать(СмотрящийИд, Тег, Автор, Избранное, 0, Предел, Смещение)
+    метод Список(ТекущийПользовательИд: Число, Тег: Строка?, Автор: Строка?, Избранное: Строка?, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
+        возврат Выбрать(ТекущийПользовательИд, Тег, Автор, Избранное, 0, Предел, Смещение)
     ;
 
     @Глобально
-    метод Лента(СмотрящийИд: Число, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
-        возврат Выбрать(СмотрящийИд, Неопределено, Неопределено, Неопределено, СмотрящийИд, Предел, Смещение)
+    метод Лента(ТекущийПользовательИд: Число, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
+        возврат Выбрать(ТекущийПользовательИд, Неопределено, Неопределено, Неопределено, ТекущийПользовательИд, Предел, Смещение)
     ;
 
     @Глобально
-    метод НайтиПоСлагу(Слаг: Строка, СмотрящийИд: Число): Статья.Статья?
+    метод НайтиПоСлагу(Слаг: Строка, ТекущийПользовательИд: Число): Статья.Статья?
         знч Запрос = Соединение.СоздатьЗапросСВыборкой(
-            "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &Смотрящий) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &Смотрящий AND fl.followee_id = a.author_id) AS author_following FROM articles a JOIN users u ON u.id = a.author_id WHERE a.slug = &Слаг")
-        Запрос.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+            "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &ТекущийПользователь) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ТекущийПользователь AND fl.followee_id = a.author_id) AS author_following FROM articles a JOIN users u ON u.id = a.author_id WHERE a.slug = &Слаг")
+        Запрос.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         Запрос.УстановитьЗначениеПараметра("Слаг", Слаг)
         исп Рез = Запрос.Выполнить()
         если не Рез.Следующий()
@@ -31,10 +31,10 @@
     ;
 
     @Глобально
-    метод НайтиПоИд(Ид: Число, СмотрящийИд: Число): Статья.Статья?
+    метод НайтиПоИд(Ид: Число, ТекущийПользовательИд: Число): Статья.Статья?
         знч Запрос = Соединение.СоздатьЗапросСВыборкой(
-            "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &Смотрящий) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &Смотрящий AND fl.followee_id = a.author_id) AS author_following FROM articles a JOIN users u ON u.id = a.author_id WHERE a.id = &Ид")
-        Запрос.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+            "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &ТекущийПользователь) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ТекущийПользователь AND fl.followee_id = a.author_id) AS author_following FROM articles a JOIN users u ON u.id = a.author_id WHERE a.id = &Ид")
+        Запрос.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         Запрос.УстановитьЗначениеПараметра("Ид", Ид)
         исп Рез = Запрос.Выполнить()
         если не Рез.Следующий()
@@ -151,7 +151,7 @@
         возврат Результат
     ;
 
-    метод Выбрать(СмотрящийИд: Число, Тег: Строка?, Автор: Строка?, Избранное: Строка?, ЛентаИд: Число, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
+    метод Выбрать(ТекущийПользовательИд: Число, Тег: Строка?, Автор: Строка?, Избранное: Строка?, ЛентаИд: Число, Предел: Число, Смещение: Число): СтраницаСтатей.СтраницаСтатей
         пер Условия = " WHERE 1=1"
         если Тег != Неопределено
             Условия = Условия + " AND EXISTS (SELECT 1 FROM article_tags at JOIN tags t ON t.id = at.tag_id WHERE at.article_id = a.id AND t.name = &Тег)"
@@ -166,7 +166,7 @@
             Условия = Условия + " AND EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ЛентаИд AND fl.followee_id = a.author_id)"
         ;
         знч Источник = " FROM articles a JOIN users u ON u.id = a.author_id"
-        знч Поля = "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &Смотрящий) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &Смотрящий AND fl.followee_id = a.author_id) AS author_following"
+        знч Поля = "SELECT a.id, a.slug, a.title, a.description, a.body, a.author_id, u.username AS author_username, COALESCE(u.bio, '') AS author_bio, COALESCE(u.image, '') AS author_image, to_char(a.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS created_at, to_char(a.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS updated_at, (SELECT COUNT(*) FROM favorites f WHERE f.article_id = a.id) AS favorites_count, EXISTS (SELECT 1 FROM favorites f WHERE f.article_id = a.id AND f.user_id = &ТекущийПользователь) AS favorited, EXISTS (SELECT 1 FROM follows fl WHERE fl.follower_id = &ТекущийПользователь AND fl.followee_id = a.author_id) AS author_following"
 
         знч ЗапросВсего = Соединение.СоздатьЗапросСВыборкой("SELECT COUNT(*) AS total" + Источник + Условия)
         УстановитьФильтры(ЗапросВсего, Тег, Автор, Избранное, ЛентаИд)
@@ -177,7 +177,7 @@
 
         знч ЗапросСтрок = Соединение.СоздатьЗапросСВыборкой(Поля + Источник + Условия + " ORDER BY a.created_at DESC, a.id DESC LIMIT &Предел OFFSET &Смещение")
         УстановитьФильтры(ЗапросСтрок, Тег, Автор, Избранное, ЛентаИд)
-        ЗапросСтрок.УстановитьЗначениеПараметра("Смотрящий", СмотрящийИд)
+        ЗапросСтрок.УстановитьЗначениеПараметра("ТекущийПользователь", ТекущийПользовательИд)
         ЗапросСтрок.УстановитьЗначениеПараметра("Предел", Предел)
         ЗапросСтрок.УстановитьЗначениеПараметра("Смещение", Смещение)
         исп Рез = ЗапросСтрок.Выполнить()
