@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="description" content="TodoMVC на 1С:Элемент">
+    <title>TodoMVC на 1С:Элемент</title>
+    <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+    <section class="todoapp">
+        <header class="header">
+            <h1>todos</h1>
+            <input id="new-todo" class="new-todo" type="text" placeholder="Что нужно сделать?" maxlength="500" autocomplete="off" autofocus>
+        </header>
+        <p id="error" class="error" hidden></p>
+        <main id="main" class="main hidden">
+            <input id="toggle-all" class="toggle-all" type="checkbox">
+            <label class="toggle-all-label" for="toggle-all">Отметить все выполненными</label>
+            <ul id="todo-list" class="todo-list"></ul>
+        </main>
+        <footer id="footer" class="footer hidden">
+            <span id="todo-count" class="todo-count"></span>
+            <ul class="filters">
+                <li><a href="#/" data-filter="all">Все</a></li>
+                <li><a href="#/active" data-filter="active">Активные</a></li>
+                <li><a href="#/completed" data-filter="completed">Выполненные</a></li>
+            </ul>
+            <button id="clear-completed" class="clear-completed" type="button">Очистить выполненные</button>
+        </footer>
+    </section>
+    <footer class="info">
+        <p>Двойной клик по задаче — редактирование</p>
+        <p>Todo API и статика на 1С:Элемент</p>
+    </footer>
+    <script src="/app.js" defer></script>
+</body>
+</html>
