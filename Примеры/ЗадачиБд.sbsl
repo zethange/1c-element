@@ -1,0 +1,621 @@
+/*
+    TODO-лист на библиотеке HTTPСервер с хранением задач в PostgreSQL,
+    пользователями, JWT-авторизацией и сессиями в Редиске.
+
+    Предварительно: PostgreSQL на 127.0.0.1:5432, пользователь postgres / пароль postgres,
+    база todo_db (создать: CREATE DATABASE todo_db); Редиска на 127.0.0.1:6379.
+    Таблицы users и todo_tasks создаются автоматически при старте.
+
+    Запуск:
+        ./script_u_9.1.8-1/executor examples/todo_db.sbsl
+
+    Дальше:
+        GET    /                      — страница Todo (вход/регистрация + список)
+        POST   /api/register           — регистрация, тело {"Логин": "...", "Пароль": "..."}
+        POST   /api/login              — вход, ответ {"Токен": "...", "Тип": "Bearer", "Логин": "..."}
+        POST   /api/logout             — выход: удаляет сессию в Редиске (нужен Bearer-токен)
+        GET    /api/me                 — claims токена (нужен Authorization: Bearer <токен>)
+
+        Защищённые (нужен заголовок Authorization: Bearer <токен>):
+        GET    /api/tasks              — список задач пользователя (JSON)
+        POST   /api/tasks              — создать задачу, тело {"Название": "..."}
+        GET    /api/tasks/:id          — одна задача
+        POST   /api/tasks/:id/done     — отметить выполненной
+        DELETE /api/tasks/:id          — удалить
+
+    Пароли хранятся как HMAC-SHA256(пароль, случайная соль), соль — у каждого своя.
+    JWT подписываются секретом из СекретJwt() (для примера — константа).
+    Сессия при входе хранится в Редиске (ключ session:<sid>, значение — id пользователя,
+    TTL 1ч, как и у токена); sid лежит в claim "sid" токена. Запрос с токеном принимается,
+    только пока сессия жива в Редиске — /api/logout удаляет ключ и отзывает токен.
+*/
+
+#требуется ../Библиотеки/HTTPСервер.sbsl
+#требуется ../Библиотеки/JWT.sbsl
+#требуется ../Библиотеки/Редиска.sbsl
+
+структура Задача
+    пер Номер: Число
+    пер Название: Строка
+    пер Готово: Булево
+    пер Создано: Строка = ""
+;
+
+структура ДанныеПользователя
+    пер Номер: Число
+    пер Хеш: Строка
+    пер Соль: Строка
+;
+
+@Локально
+метод ПодключениеБД(): СоединениеSql
+    возврат новый СоединениеSql("jdbc:postgresql://127.0.0.1:5432/todo_db?user=postgres&password=postgres")
+;
+
+@Локально
+метод ИнициализироватьБД()
+    исп Соединение = ПодключениеБД()
+    Соединение.СоздатьЗапросБезВыборки(
+        "CREATE TABLE IF NOT EXISTS users (id serial PRIMARY KEY, login text NOT NULL UNIQUE, password_hash text NOT NULL, salt text NOT NULL, created_at timestamptz NOT NULL DEFAULT now())"
+    ).Выполнить()
+    Соединение.СоздатьЗапросБезВыборки(
+        "CREATE TABLE IF NOT EXISTS todo_tasks (id serial PRIMARY KEY, user_id integer REFERENCES users(id), title text NOT NULL, done boolean NOT NULL DEFAULT false, created_at timestamptz NOT NULL DEFAULT now())"
+    ).Выполнить()
+    Соединение.СоздатьЗапросБезВыборки(
+        "ALTER TABLE todo_tasks ADD COLUMN IF NOT EXISTS user_id integer REFERENCES users(id)"
+    ).Выполнить()
+;
+
+@Локально
+метод ЗадачаИзСтроки(Рез: РезультатВыборкиSql): Задача
+    возврат новый Задача(
+        Рез.Получить("id") как Число,
+        Рез.Получить("title") как Строка,
+        Рез.Получить("done") как Булево,
+        Рез.Получить("created") как Строка)
+;
+
+@Локально
+метод НайтиПользователя(ЗапросПользователь: ЗапросSqlСВыборкой, Логин: Строка): ДанныеПользователя?
+    ЗапросПользователь.УстановитьЗначениеПараметра("Логин", Логин)
+    исп Рез = ЗапросПользователь.Выполнить()
+    если не Рез.Следующий()
+        возврат Неопределено
+    ;
+    возврат новый ДанныеПользователя(
+        Рез.Получить("id") как Число,
+        Рез.Получить("password_hash") как Строка,
+        Рез.Получить("salt") как Строка)
+;
+
+@Локально
+метод СоздатьПользователя(ЗапросСоздатьПользователя: ЗапросSqlСВыборкой, Логин: Строка, Хеш: Строка, Соль: Строка): Число
+    ЗапросСоздатьПользователя.УстановитьЗначениеПараметра("Логин", Логин)
+    ЗапросСоздатьПользователя.УстановитьЗначениеПараметра("Хеш", Хеш)
+    ЗапросСоздатьПользователя.УстановитьЗначениеПараметра("Соль", Соль)
+    исп Рез = ЗапросСоздатьПользователя.Выполнить()
+    Рез.Следующий()
+    возврат Рез.Получить("id") как Число
+;
+
+@Локально
+метод ПолучитьИд(Запрос: HTTPСервер.ЗапросHttp): Число?
+    знч Ид = Запрос.Параметры.ПолучитьИлиНеопределено("id")
+    если Ид == Неопределено
+        возврат Неопределено
+    ;
+    попытка
+        возврат новый Число(Ид)
+    поймать Искл: Исключение
+        возврат Неопределено
+    ;
+;
+
+
+@Локально
+метод СекретJwt(): Строка
+    возврат "todo-db-example-jwt-secret-change-me"
+;
+
+@Локально
+метод СлучайнаяСоль(): Строка
+    возврат новый СлучайныйГенератор(Истина).СлучайнаяСтрока(32)
+;
+
+@Локально
+метод ИдСессии(): Строка
+    возврат новый СлучайныйГенератор(Истина).СлучайнаяСтрока(32)
+;
+
+@Локально
+метод ХешироватьПароль(Пароль: Строка, Соль: Строка): Строка
+    знч БайтыХеша = ВычислительHmac.Вычислить(Пароль.ВБайты(Кодировка.Utf8), Соль.ВБайты(Кодировка.Utf8), АлгоритмХеширования.Sha256)
+    возврат Кодировки.Base64.КодироватьВСтроку(БайтыХеша, ВидBase64.Base64UrlSafe)
+;
+
+@Локально
+метод ВзятьBearer(Запрос: HTTPСервер.ЗапросHttp): Строка?
+    знч Заголовок = Запрос.Заголовки.ПолучитьИлиНеопределено("authorization")
+    если Заголовок == Неопределено
+        возврат Неопределено
+    ;
+    знч Значение = Заголовок.Сократить()
+    если не Значение.ВНижнийРегистр().НачинаетсяС("bearer ")
+        возврат Неопределено
+    ;
+    знч Токен = Значение.Подстрока(7).Сократить()
+    если Токен.Пусто()
+        возврат Неопределено
+    ;
+    возврат Токен
+;
+
+@Локально
+метод ДанныеТокена(Запрос: HTTPСервер.ЗапросHttp): Соответствие<Строка, Объект>?
+    знч Токен = ВзятьBearer(Запрос)
+    если Токен == Неопределено
+        возврат Неопределено
+    ;
+    знч Ключ = JWT.Ключ(СекретJwt())
+    возврат Ключ.ПроверитьТокен(Токен)
+;
+
+@Локально
+метод ДанныеСессии(Подключение: Редиска.Подключение, Запрос: HTTPСервер.ЗапросHttp): Соответствие<Строка, Объект>?
+    знч Данные = ДанныеТокена(Запрос)
+    если Данные == Неопределено
+        возврат Неопределено
+    ;
+    знч Sid = Данные.ПолучитьИлиНеопределено("sid")
+    знч Sub = Данные.ПолучитьИлиНеопределено("sub")
+    если Sid == Неопределено или Sub == Неопределено
+        возврат Неопределено
+    ;
+    попытка
+        знч SidСтрока = Sid как Строка
+        знч SubСтрока = Sub как Строка
+        знч Владелец = Подключение.Получить("session:" + SidСтрока)
+        если Владелец == Неопределено или Владелец != SubСтрока
+            возврат Неопределено
+        ;
+    поймать Искл: Исключение
+        возврат Неопределено
+    ;
+    возврат Данные
+;
+
+@Локально
+метод ТекущийПользователь(Подключение: Редиска.Подключение, Запрос: HTTPСервер.ЗапросHttp): Число?
+    знч Данные = ДанныеСессии(Подключение, Запрос)
+    если Данные == Неопределено
+        возврат Неопределено
+    ;
+    попытка
+        знч SubСтрока = Данные.Получить("sub") как Строка
+        возврат новый Число(SubСтрока)
+    поймать Искл: Исключение
+        возврат Неопределено
+    ;
+;
+
+@Локально
+метод ОтветНеавторизован(): HTTPСервер.ОтветHttp
+    знч Ответ = HTTPСервер.ОтветТекст("Требуется авторизация", 401)
+    Ответ.Заголовки.Вставить("WWW-Authenticate", "Bearer")
+    возврат Ответ
+;
+
+
+@Локально
+метод ГлавнаяСтраница(): Строка
+    возврат
+        "<!DOCTYPE html>
+         <html lang='ru'>
+         <head>
+           <meta charset='utf-8'>
+           <meta name='viewport' content='width=device-width, initial-scale=1'>
+           <title>TODO</title>
+           <style>
+             :root { --bg: #f4f6f8; --card: #fff; --accent: #2f6fed; --muted: #6b7280; --line: #e5e7eb; --done: #16a34a; --danger: #dc2626; }
+             * { box-sizing: border-box; }
+             body { max-width: 640px; margin: 0 auto; padding: 24px 16px; font-family: system-ui, sans-serif; background: var(--bg); color: #111827; }
+             h1 { font-size: 1.5rem; margin: 0 0 18px; }
+             form { display: flex; gap: 8px; margin-bottom: 14px; }
+             input { flex: 1; padding: 10px 12px; font-size: 1rem; border: 1px solid var(--line); border-radius: 8px; }
+             button { padding: 10px 16px; background: var(--accent); color: #fff; border: 0; border-radius: 8px; cursor: pointer; font-size: 1rem; }
+             button.del { background: var(--danger); padding: 6px 10px; font-size: .8rem; }
+             button.doneb { background: var(--done); padding: 6px 10px; font-size: .8rem; line-height: 1; }
+             button.ghost { background: transparent; color: var(--accent); border: 1px solid var(--accent); }
+             ul { list-style: none; padding: 0; }
+             li { display: flex; align-items: center; gap: 8px; background: var(--card); padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+             li span { flex: 1; word-break: break-word; }
+             li.done span { text-decoration: line-through; color: var(--muted); }
+             .meta { color: var(--muted); font-size: .72rem; margin-top: 2px; }
+             .counter { color: var(--muted); margin-bottom: 12px; font-size: .85rem; }
+             .msg { color: var(--danger); margin: 8px 0; font-size: .9rem; min-height: 1.2em; }
+             .bar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+             .who { font-weight: 600; }
+             .hidden { display: none; }
+           </style>
+         </head>
+         <body>
+           <h1>TODO</h1>
+
+           <div id='authBox' class='hidden'>
+             <form id='loginForm'>
+               <input id='loginInput' type='text' placeholder='Логин' autocomplete='username' required>
+               <input id='passInput' type='password' placeholder='Пароль' autocomplete='current-password' required>
+               <button type='submit'>Войти</button>
+               <button type='button' id='regBtn' class='ghost'>Регистрация</button>
+             </form>
+             <div class='msg' id='authMsg'></div>
+           </div>
+
+           <div id='appBox' class='hidden'>
+             <div class='bar'><span class='who' id='who'></span><button class='ghost' id='logoutBtn'>Выйти</button></div>
+             <form id='f'><input id='in' type='text' placeholder='Что нужно сделать?' autofocus required><button type='submit'>Добавить</button></form>
+             <div class='counter' id='counter'></div>
+             <ul id='list'></ul>
+           </div>
+
+           <script>
+             var token = localStorage.getItem('todo_token') || '';
+             var login = localStorage.getItem('todo_login') || '';
+             var tasks = [];
+
+             function showAuth() {
+               document.getElementById('authBox').className = '';
+               document.getElementById('appBox').className = 'hidden';
+             }
+             function showApp() {
+               document.getElementById('authBox').className = 'hidden';
+               document.getElementById('appBox').className = '';
+               document.getElementById('who').textContent = login;
+             }
+             function setMsg(text) {
+               document.getElementById('authMsg').textContent = text || '';
+             }
+             function authHeaders(extra) {
+               var h = extra || {};
+               if (token) { h['Authorization'] = 'Bearer ' + token; }
+               return h;
+             }
+
+             async function load() {
+               var r = await fetch('/api/tasks', { headers: authHeaders() });
+               if (r.status === 401) {
+                 token = ''; login = '';
+                 localStorage.removeItem('todo_token');
+                 localStorage.removeItem('todo_login');
+                 showAuth();
+                 setMsg('Сессия истекла — войдите снова');
+                 return;
+               }
+               tasks = await r.json();
+               render();
+             }
+
+             function render() {
+               var list = document.getElementById('list');
+               list.innerHTML = '';
+               var done = tasks.filter(function(t) { return t.Готово; }).length;
+               document.getElementById('counter').textContent = done + ' из ' + tasks.length + ' выполнено';
+               tasks.forEach(function(t) {
+                 var li = document.createElement('li');
+                 if (t.Готово) li.className = 'done';
+                 var span = document.createElement('span');
+                 span.textContent = t.Название;
+                 var meta = document.createElement('div');
+                 meta.className = 'meta';
+                 meta.textContent = t.Создано;
+                 var bDone = document.createElement('button');
+                 bDone.className = 'doneb';
+                 bDone.textContent = t.Готово ? '↺' : '✓';
+                 bDone.onclick = function() { markDone(t); };
+                 var bDel = document.createElement('button');
+                 bDel.className = 'del';
+                 bDel.textContent = '✕';
+                 bDel.onclick = function() { del(t); };
+                 li.appendChild(bDone);
+                 var mid = document.createElement('div');
+                 mid.appendChild(span);
+                 mid.appendChild(meta);
+                 li.appendChild(mid);
+                 li.appendChild(bDel);
+                 list.appendChild(li);
+               });
+             }
+
+             document.getElementById('f').addEventListener('submit', async function(e) {
+               e.preventDefault();
+               var input = document.getElementById('in');
+               var text = input.value.trim();
+               if (!text) return;
+               await fetch('/api/tasks', {method: 'POST', headers: authHeaders({'Content-Type': 'application/json'}), body: JSON.stringify({Название: text})});
+               input.value = '';
+               load();
+             });
+
+             async function markDone(t) {
+               await fetch('/api/tasks/' + t.Номер + '/done', {method: 'POST', headers: authHeaders()});
+               load();
+             }
+             async function del(t) {
+               await fetch('/api/tasks/' + t.Номер, {method: 'DELETE', headers: authHeaders()});
+               load();
+             }
+
+             async function doLogin() {
+               var l = document.getElementById('loginInput').value.trim();
+               var p = document.getElementById('passInput').value;
+               if (!l || !p) { setMsg('Введите логин и пароль'); return; }
+               var r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({Логин: l, Пароль: p})});
+               if (!r.ok) { setMsg('Неверный логин или пароль'); return; }
+               var data = await r.json();
+               token = data.Токен;
+               login = data.Логин || l;
+               localStorage.setItem('todo_token', token);
+               localStorage.setItem('todo_login', login);
+               document.getElementById('passInput').value = '';
+               setMsg('');
+               showApp();
+               load();
+             }
+
+             document.getElementById('loginForm').addEventListener('submit', function(e) {
+               e.preventDefault();
+               doLogin();
+             });
+
+             document.getElementById('regBtn').addEventListener('click', async function() {
+               var l = document.getElementById('loginInput').value.trim();
+               var p = document.getElementById('passInput').value;
+               if (!l || !p) { setMsg('Введите логин и пароль'); return; }
+               var r = await fetch('/api/register', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({Логин: l, Пароль: p})});
+               if (!r.ok) { setMsg(await r.text()); return; }
+               setMsg('');
+               doLogin();
+             });
+
+             document.getElementById('logoutBtn').addEventListener('click', async function() {
+               if (token) {
+                 try { await fetch('/api/logout', {method: 'POST', headers: authHeaders()}); } catch (e) {}
+               }
+               token = ''; login = '';
+               localStorage.removeItem('todo_token');
+               localStorage.removeItem('todo_login');
+               tasks = [];
+               showAuth();
+               setMsg('');
+             });
+
+             if (token) { showApp(); load(); } else { showAuth(); }
+           </script>
+         </body>
+         </html>"
+;
+
+
+@Локально
+метод Регистрация(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    пер Логин = ""
+    пер Пароль = ""
+    попытка
+        знч Данные = СериализацияJson.ПрочитатьОбъект<Соответствие<Строка, Строка>>(Запрос.Тело, Тип<Соответствие<Строка, Строка>>)
+        Логин = (Данные.ПолучитьИлиНеопределено("Логин") ?? "").Сократить()
+        Пароль = Данные.ПолучитьИлиНеопределено("Пароль") ?? ""
+    поймать Искл: Исключение
+        возврат HTTPСервер.ОтветТекст("Ошибка чтения JSON: ${Искл.Описание}", 400)
+    ;
+    если Логин.Пусто() или Пароль.Пусто()
+        возврат HTTPСервер.ОтветТекст("Поля «Логин» и «Пароль» обязательны", 400)
+    ;
+    знч ЗапросПользователь = Соединение.СоздатьЗапросСВыборкой("SELECT id, password_hash, salt FROM users WHERE login = &Логин")
+    если НайтиПользователя(ЗапросПользователь, Логин) != Неопределено
+        возврат HTTPСервер.ОтветТекст("Пользователь уже существует", 409)
+    ;
+    знч Соль = СлучайнаяСоль()
+    знч Хеш = ХешироватьПароль(Пароль, Соль)
+    знч ЗапросСоздатьПользователя = Соединение.СоздатьЗапросСВыборкой("INSERT INTO users (login, password_hash, salt) VALUES (&Логин, &Хеш, &Соль) RETURNING id")
+    знч Ид = СоздатьПользователя(ЗапросСоздатьПользователя, Логин, Хеш, Соль)
+
+    знч ОтветДанные = <Строка, Объект>{:}
+    ОтветДанные.Вставить("Номер", Ид)
+    ОтветДанные.Вставить("Логин", Логин)
+    возврат HTTPСервер.ОтветJSON(ОтветДанные, 201)
+;
+
+@Локально
+метод Вход(Соединение: СоединениеSql, Подключение: Редиска.Подключение, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    пер Логин = ""
+    пер Пароль = ""
+    попытка
+        знч Данные = СериализацияJson.ПрочитатьОбъект<Соответствие<Строка, Строка>>(Запрос.Тело, Тип<Соответствие<Строка, Строка>>)
+        Логин = (Данные.ПолучитьИлиНеопределено("Логин") ?? "").Сократить()
+        Пароль = Данные.ПолучитьИлиНеопределено("Пароль") ?? ""
+    поймать Искл: Исключение
+        возврат HTTPСервер.ОтветТекст("Ошибка чтения JSON: ${Искл.Описание}", 400)
+    ;
+    если Логин.Пусто() или Пароль.Пусто()
+        возврат HTTPСервер.ОтветТекст("Поля «Логин» и «Пароль» обязательны", 400)
+    ;
+    знч ЗапросПользователь = Соединение.СоздатьЗапросСВыборкой("SELECT id, password_hash, salt FROM users WHERE login = &Логин")
+    знч Пользователь = НайтиПользователя(ЗапросПользователь, Логин)
+    если Пользователь == Неопределено
+        возврат HTTPСервер.ОтветТекст("Неверный логин или пароль", 401)
+    ;
+    если ХешироватьПароль(Пароль, Пользователь.Соль) != Пользователь.Хеш
+        возврат HTTPСервер.ОтветТекст("Неверный логин или пароль", 401)
+    ;
+
+    знч Сид = ИдСессии()
+    Подключение.Установить("session:" + Сид, "%{Пользователь.Номер}", 1ч)
+
+    знч Нагрузка = <Строка, Объект>{:}
+    Нагрузка.Вставить("sub", "%{Пользователь.Номер}")
+    Нагрузка.Вставить("login", Логин)
+    Нагрузка.Вставить("sid", Сид)
+    знч Ключ = JWT.Ключ(СекретJwt())
+    знч Токен = Ключ.СоздатьТокен(Нагрузка, 1ч)
+
+    знч ОтветДанные = <Строка, Объект>{:}
+    ОтветДанные.Вставить("Токен", Токен)
+    ОтветДанные.Вставить("Тип", "Bearer")
+    ОтветДанные.Вставить("Логин", Логин)
+    возврат HTTPСервер.ОтветJSON(ОтветДанные)
+;
+
+@Локально
+метод КтоЯ(Подключение: Редиска.Подключение, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч Данные = ДанныеСессии(Подключение, Запрос)
+    если Данные == Неопределено
+        возврат ОтветНеавторизован()
+    ;
+    возврат HTTPСервер.ОтветJSON(Данные)
+;
+
+@Локально
+метод Выход(Подключение: Редиска.Подключение, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч Данные = ДанныеТокена(Запрос)
+    если Данные == Неопределено
+        возврат ОтветНеавторизован()
+    ;
+    знч Sid = Данные.ПолучитьИлиНеопределено("sid")
+    если Sid != Неопределено
+        попытка
+            знч SidСтрока = Sid как Строка
+            Подключение.Удалить("session:" + SidСтрока)
+        поймать Искл: Исключение
+        ;
+    ;
+    возврат HTTPСервер.ОтветПусто(204)
+;
+
+@Локально
+метод ПоказатьСписок(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч ИдПользователя = Запрос.Данные.Получить("пользователь") как Число
+    знч ЗапросSql = Соединение.СоздатьЗапросСВыборкой(
+        "SELECT id, title, done, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created FROM todo_tasks WHERE user_id = &Пользователь ORDER BY id")
+    ЗапросSql.УстановитьЗначениеПараметра("Пользователь", ИдПользователя)
+    исп Рез = ЗапросSql.Выполнить()
+    пер Список: Массив<Задача> = []
+    пока Рез.Следующий()
+        Список.Добавить(ЗадачаИзСтроки(Рез))
+    ;
+    возврат HTTPСервер.ОтветJSON(Список)
+;
+
+@Локально
+метод СоздатьЗадача(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч ИдПользователя = Запрос.Данные.Получить("пользователь") как Число
+    пер Название = ""
+    попытка
+        знч Данные = СериализацияJson.ПрочитатьОбъект<Соответствие<Строка, Строка>>(Запрос.Тело, Тип<Соответствие<Строка, Строка>>)
+        Название = (Данные.ПолучитьИлиНеопределено("Название") ?? "").Сократить()
+    поймать Искл: Исключение
+        возврат HTTPСервер.ОтветТекст("Ошибка чтения JSON: ${Искл.Описание}", 400)
+    ;
+    если Название.Пусто()
+        возврат HTTPСервер.ОтветТекст("Поле «Название» обязательно", 400)
+    ;
+    знч ЗапросSql = Соединение.СоздатьЗапросСВыборкой(
+        "INSERT INTO todo_tasks (user_id, title) VALUES (&Пользователь, &Название) RETURNING id, title, done, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created")
+    ЗапросSql.УстановитьЗначениеПараметра("Пользователь", ИдПользователя)
+    ЗапросSql.УстановитьЗначениеПараметра("Название", Название)
+    исп Рез = ЗапросSql.Выполнить()
+    Рез.Следующий()
+    возврат HTTPСервер.ОтветJSON(ЗадачаИзСтроки(Рез), 201)
+;
+
+@Локально
+метод ОднаЗадача(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч ИдПользователя = Запрос.Данные.Получить("пользователь") как Число
+    знч Номер = ПолучитьИд(Запрос)
+    если Номер == Неопределено
+        возврат HTTPСервер.ОтветТекст("Некорректный id", 400)
+    ;
+    знч ЗапросSql = Соединение.СоздатьЗапросСВыборкой(
+        "SELECT id, title, done, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created FROM todo_tasks WHERE id = &Ид AND user_id = &Пользователь")
+    ЗапросSql.УстановитьЗначениеПараметра("Ид", Номер)
+    ЗапросSql.УстановитьЗначениеПараметра("Пользователь", ИдПользователя)
+    исп Рез = ЗапросSql.Выполнить()
+    если Рез.Следующий()
+        возврат HTTPСервер.ОтветJSON(ЗадачаИзСтроки(Рез))
+    ;
+    возврат HTTPСервер.ОтветТекст("Задача не найдена", 404)
+;
+
+@Локально
+метод ПометитьГотово(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч ИдПользователя = Запрос.Данные.Получить("пользователь") как Число
+    знч Номер = ПолучитьИд(Запрос)
+    если Номер == Неопределено
+        возврат HTTPСервер.ОтветТекст("Некорректный id", 400)
+    ;
+    знч ЗапросSql = Соединение.СоздатьЗапросСВыборкой(
+        "UPDATE todo_tasks SET done = true WHERE id = &Ид AND user_id = &Пользователь RETURNING id, title, done, to_char(created_at, 'YYYY-MM-DD HH24:MI:SS') AS created")
+    ЗапросSql.УстановитьЗначениеПараметра("Ид", Номер)
+    ЗапросSql.УстановитьЗначениеПараметра("Пользователь", ИдПользователя)
+    исп Рез = ЗапросSql.Выполнить()
+    если Рез.Следующий()
+        возврат HTTPСервер.ОтветJSON(ЗадачаИзСтроки(Рез))
+    ;
+    возврат HTTPСервер.ОтветТекст("Задача не найдена", 404)
+;
+
+@Локально
+метод УдалитьТекущуюЗадача(Соединение: СоединениеSql, Запрос: HTTPСервер.ЗапросHttp): HTTPСервер.ОтветHttp
+    знч ИдПользователя = Запрос.Данные.Получить("пользователь") как Число
+    знч Номер = ПолучитьИд(Запрос)
+    если Номер == Неопределено
+        возврат HTTPСервер.ОтветТекст("Некорректный id", 400)
+    ;
+    знч ЗапросSql = Соединение.СоздатьЗапросСВыборкой("DELETE FROM todo_tasks WHERE id = &Ид AND user_id = &Пользователь RETURNING id")
+    ЗапросSql.УстановитьЗначениеПараметра("Ид", Номер)
+    ЗапросSql.УстановитьЗначениеПараметра("Пользователь", ИдПользователя)
+    исп Рез = ЗапросSql.Выполнить()
+    если Рез.Следующий()
+        возврат HTTPСервер.ОтветПусто(204)
+    ;
+    возврат HTTPСервер.ОтветТекст("Задача не найдена", 404)
+;
+
+
+метод Скрипт()
+    ИнициализироватьБД()
+    знч Страница = ГлавнаяСтраница()
+
+    исп Соединение = ПодключениеБД()
+    знч ОтветГлавной = HTTPСервер.ОтветHTML(Страница)
+
+    знч Подключение = Редиска.Подключиться("127.0.0.1", 6379)
+
+    знч Сервер = HTTPСервер.СоздатьСервер("127.0.0.1", 8082)
+    Сервер.GET("/", (З: HTTPСервер.ЗапросHttp) -> ОтветГлавной)
+    Сервер.Плагин("/api", метод(Плагин: HTTPСервер.СерверHttp) ->
+        Плагин.POST("/register", (З: HTTPСервер.ЗапросHttp) -> Регистрация(Соединение, З))
+        Плагин.POST("/login", (З: HTTPСервер.ЗапросHttp) -> Вход(Соединение, Подключение, З))
+        Плагин.POST("/logout", (З: HTTPСервер.ЗапросHttp) -> Выход(Подключение, З))
+        Плагин.GET("/me", (З: HTTPСервер.ЗапросHttp) -> КтоЯ(Подключение, З))
+        Плагин.Плагин("/tasks", метод(ЗадачиAPI: HTTPСервер.СерверHttp) ->
+            ЗадачиAPI.ДобавитьХук("ПередОбработкой", метод(З: HTTPСервер.ЗапросHttp, О: HTTPСервер.ОтветHttp) ->
+                знч ИдПользователя = ТекущийПользователь(Подключение, З)
+                если ИдПользователя == Неопределено
+                    О.КодСостояния = 401
+                    О.Тело = "Требуется авторизация"
+                    О.Заголовки.Вставить("WWW-Authenticate", "Bearer")
+                    возврат Истина
+                иначе
+                    З.Данные.Вставить("пользователь", ИдПользователя)
+                ;
+                возврат Ложь
+            ;)
+            ЗадачиAPI.GET("/", (З: HTTPСервер.ЗапросHttp) -> ПоказатьСписок(Соединение, З))
+            ЗадачиAPI.POST("/", (З: HTTPСервер.ЗапросHttp) -> СоздатьЗадача(Соединение, З))
+            ЗадачиAPI.GET("/:id", (З: HTTPСервер.ЗапросHttp) -> ОднаЗадача(Соединение, З))
+            ЗадачиAPI.POST("/:id/done", (З: HTTPСервер.ЗапросHttp) -> ПометитьГотово(Соединение, З))
+            ЗадачиAPI.DELETE("/:id", (З: HTTPСервер.ЗапросHttp) -> УдалитьТекущуюЗадача(Соединение, З))
+        ;)
+    ;)
+    Сервер.Запустить()
+;
