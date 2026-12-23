@@ -1,6 +1,8 @@
 #требуется ../Библиотеки/HTTPСервер.sbsl
 #требуется ../Библиотеки/JWT.sbsl
 #требуется ../Библиотеки/JSON.sbsl
+#требуется ../Библиотеки/Миграции.sbsl
+#требуется МиграцииПриложения.sbsl
 #требуется Репозитории/РепозиторийПользователей.sbsl
 #требуется Репозитории/РепозиторийПодписок.sbsl
 #требуется Репозитории/РепозиторийСтатей.sbsl
@@ -26,27 +28,7 @@
 @Локально
 метод ИнициализироватьБД()
     исп Соединение = ПодключениеБД()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS users (id serial PRIMARY KEY, username text NOT NULL UNIQUE, email text NOT NULL UNIQUE, password_hash text NOT NULL, salt text NOT NULL, bio text, image text, created_at timestamptz NOT NULL DEFAULT now())"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS follows (follower_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, followee_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY (follower_id, followee_id))"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS articles (id serial PRIMARY KEY, slug text NOT NULL UNIQUE, title text NOT NULL, description text NOT NULL, body text NOT NULL, author_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS tags (id serial PRIMARY KEY, name text NOT NULL UNIQUE)"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS article_tags (article_id integer NOT NULL REFERENCES articles(id) ON DELETE CASCADE, tag_id integer NOT NULL REFERENCES tags(id) ON DELETE CASCADE, position integer NOT NULL DEFAULT 0, PRIMARY KEY (article_id, tag_id))"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS favorites (user_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, article_id integer NOT NULL REFERENCES articles(id) ON DELETE CASCADE, PRIMARY KEY (user_id, article_id))"
-    ).Выполнить()
-    Соединение.СоздатьЗапросБезВыборки(
-        "CREATE TABLE IF NOT EXISTS comments (id serial PRIMARY KEY, article_id integer NOT NULL REFERENCES articles(id) ON DELETE CASCADE, author_id integer NOT NULL REFERENCES users(id) ON DELETE CASCADE, body text NOT NULL, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())"
-    ).Выполнить()
+    Миграции.Применить(Соединение, МиграцииПриложения.Список())
 ;
 
 @Локально
@@ -76,6 +58,8 @@
 
     знч Сервер = HTTPСервер.СоздатьСервер("0.0.0.0", 8083)
     Сервер.РазрешитьКорс()
+    Сервер.ВключитьЛогирование()
+
     Сервер.Плагин("/api", метод(API: HTTPСервер.СерверHttp) ->
         API.ДобавитьХук("ПередОбработкой", метод(З: HTTPСервер.ЗапросHttp, О: HTTPСервер.ОтветHttp) ->
             знч ИдПользователя = Аутентификация.ПользовательИд(З)
