@@ -1,4 +1,4 @@
-FROM 1c-element:10.0.4
+FROM 1c-element-x:10.0.4
 
 WORKDIR /app
 COPY Библиотеки /app/Библиотеки
