@@ -1,0 +1,30 @@
+services:
+  db:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_DB: realworld
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - postgres-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d realworld"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  api:
+    build:
+      context: .
+      dockerfile: РеальныйМир/Dockerfile
+    environment:
+      REALWORLD_DB_URL: jdbc:postgresql://db:5432/realworld?user=postgres&password=postgres
+      REALWORLD_JWT_SECRET: realworld-demo-secret-change-me
+    ports:
+      - "8083:8083"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
