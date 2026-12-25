@@ -1,0 +1,302 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Чат на Redis Pub/Sub</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #f4f6f8;
+            --panel: #ffffff;
+            --text: #1f2933;
+            --muted: #66788a;
+            --border: #d7dee6;
+            --accent: #2563eb;
+            --ok: #15803d;
+            --warn: #b45309;
+            --error: #b91c1c;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #111827;
+                --panel: #1f2937;
+                --text: #f3f4f6;
+                --muted: #9ca3af;
+                --border: #374151;
+                --accent: #60a5fa;
+                --ok: #4ade80;
+                --warn: #fbbf24;
+                --error: #f87171;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--text);
+            font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        }
+        main {
+            max-width: 820px;
+            margin: 0 auto;
+            padding: 20px 16px 32px;
+            display: grid;
+            gap: 14px;
+        }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+        h1 { margin: 0; font-size: 22px; }
+        .status {
+            padding: 4px 10px;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+            font-size: 13px;
+            color: var(--muted);
+        }
+        .status.ok { color: var(--ok); }
+        .status.warn { color: var(--warn); }
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px;
+        }
+        .controls, .send-form {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+        }
+        label { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+        input {
+            padding: 8px 10px;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            background: var(--bg);
+            color: var(--text);
+            font: inherit;
+        }
+        #channel { width: 180px; }
+        #author { width: 160px; }
+        #text { flex: 1; min-width: 180px; }
+        button {
+            padding: 8px 14px;
+            border: 0;
+            border-radius: 6px;
+            background: var(--accent);
+            color: #fff;
+            font: inherit;
+            cursor: pointer;
+        }
+        button:hover { filter: brightness(1.08); }
+        .messages {
+            min-height: 320px;
+            max-height: 56vh;
+            overflow-y: auto;
+            display: grid;
+            align-content: start;
+            gap: 8px;
+        }
+        .message {
+            border: 1px solid var(--border);
+            border-radius: 8px;
+            padding: 8px 10px;
+            background: var(--bg);
+        }
+        .message-head {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 4px;
+            font-size: 12px;
+            color: var(--muted);
+        }
+        .message-author { font-weight: 600; color: var(--text); }
+        .message-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+        .empty { color: var(--muted); text-align: center; margin: 40px 0; }
+        .error { color: var(--error); margin: 0; font-size: 14px; }
+    </style>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Чат на Redis Pub/Sub</h1>
+        <div id="status" class="status">Проверка слушателя...</div>
+    </header>
+
+    <section class="panel controls">
+        <label>Канал
+            <input id="channel" value="general" maxlength="64" autocomplete="off">
+        </label>
+        <button id="join" type="button">Перейти</button>
+    </section>
+
+    <section id="messages" class="panel messages">
+        <p class="empty">Пока нет сообщений</p>
+    </section>
+
+    <form id="send-form" class="panel send-form">
+        <input id="author" placeholder="Автор" maxlength="64" autocomplete="off" required>
+        <input id="text" placeholder="Сообщение" maxlength="1000" autocomplete="off" required>
+        <button type="submit">Отправить</button>
+    </form>
+
+    <p id="error" class="error" hidden></p>
+</main>
+
+<script>
+const channelInput = document.getElementById("channel");
+const authorInput = document.getElementById("author");
+const textInput = document.getElementById("text");
+const statusElement = document.getElementById("status");
+const messagesElement = document.getElementById("messages");
+const errorElement = document.getElementById("error");
+const sendForm = document.getElementById("send-form");
+let currentChannel = channelInput.value.trim() || "general";
+
+function showError(message) {
+    errorElement.textContent = message;
+    errorElement.hidden = !message;
+}
+
+function setStatus(text, kind) {
+    statusElement.textContent = text;
+    statusElement.className = "status" + (kind ? " " + kind : "");
+}
+
+function renderMessages(messages) {
+    messagesElement.replaceChildren();
+    if (messages.length === 0) {
+        const empty = document.createElement("p");
+        empty.className = "empty";
+        empty.textContent = "Пока нет сообщений";
+        messagesElement.append(empty);
+        return;
+    }
+    for (const item of messages) {
+        const card = document.createElement("article");
+        card.className = "message";
+
+        const head = document.createElement("div");
+        head.className = "message-head";
+
+        const author = document.createElement("span");
+        author.className = "message-author";
+        author.textContent = item.author;
+
+        const time = document.createElement("span");
+        time.textContent = item.time;
+
+        head.append(author, time);
+
+        const body = document.createElement("div");
+        body.className = "message-text";
+        body.textContent = item.text;
+
+        card.append(head, body);
+        messagesElement.append(card);
+    }
+    messagesElement.scrollTop = messagesElement.scrollHeight;
+}
+
+async function loadStatus() {
+    try {
+        const response = await fetch("/api/status");
+        if (!response.ok) {
+            throw new Error("HTTP " + response.status);
+        }
+        const data = await response.json();
+        if (data.patternSubscriptions > 0) {
+            setStatus("Слушатель активен, сообщений: " + data.messageCount, "ok");
+        } else {
+            setStatus("Слушатель не запущен — сообщения не сохраняются", "warn");
+        }
+    } catch (error) {
+        setStatus("Redis недоступен: " + error.message, "warn");
+    }
+}
+
+async function loadMessages() {
+    try {
+        const response = await fetch(
+            "/api/channels/" + encodeURIComponent(currentChannel) + "/messages?limit=100"
+        );
+        if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            throw new Error(extractErrorMessage(data) || "HTTP " + response.status);
+        }
+        const data = await response.json();
+        renderMessages(data.messages);
+        showError("");
+    } catch (error) {
+        showError("Не удалось прочитать историю: " + error.message);
+    }
+}
+
+function extractErrorMessage(data) {
+    if (!data || !data.errors) {
+        return "";
+    }
+    for (const field of Object.keys(data.errors)) {
+        const messages = data.errors[field];
+        if (Array.isArray(messages) && messages.length > 0) {
+            return messages[0];
+        }
+    }
+    return "";
+}
+
+sendForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const author = authorInput.value.trim();
+    const text = textInput.value.trim();
+    if (!author || !text) {
+        showError("Заполните автора и текст сообщения");
+        return;
+    }
+    try {
+        const response = await fetch(
+            "/api/channels/" + encodeURIComponent(currentChannel) + "/messages",
+            {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({author, text})
+            }
+        );
+        if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            throw new Error(extractErrorMessage(data) || "HTTP " + response.status);
+        }
+        textInput.value = "";
+        showError("");
+        await loadMessages();
+        await loadStatus();
+    } catch (error) {
+        showError("Не удалось отправить сообщение: " + error.message);
+    }
+});
+
+document.getElementById("join").addEventListener("click", async () => {
+    const channel = channelInput.value.trim();
+    if (!channel) {
+        showError("Укажите канал");
+        return;
+    }
+    currentChannel = channel;
+    showError("");
+    await loadMessages();
+});
+
+loadStatus();
+loadMessages();
+setInterval(loadMessages, 1000);
+setInterval(loadStatus, 3000);
+</script>
+</body>
+</html>
